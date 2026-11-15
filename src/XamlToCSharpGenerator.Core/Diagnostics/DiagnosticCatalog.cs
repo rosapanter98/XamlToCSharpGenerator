@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using Microsoft.CodeAnalysis;
 
 namespace XamlToCSharpGenerator.Core.Diagnostics;
@@ -403,4 +404,76 @@ public static class DiagnosticCatalog
         category: "AXSG.Internal",
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true);
+
+    private static readonly ImmutableArray<DiagnosticDescriptor> KnownDescriptors = ImmutableArray.Create(
+        ParseFailed,
+        MissingClassDirective,
+        PrecompileDirectiveInvalid,
+        SharedDirectiveInvalid,
+        TypeResolutionFailed,
+        UnsupportedProperty,
+        UnsupportedLiteralConversion,
+        ChildAttachmentConflict,
+        ClassModifierInvalid,
+        ClassModifierMismatch,
+        ConstructionDirectiveInvalid,
+        ConstructionFactoryNotFound,
+        ArrayConstructionInvalid,
+        ClassMustBePartial,
+        CompiledBindingRequiresDataType,
+        CompiledBindingPathInvalid,
+        TypeResolutionAmbiguous,
+        TypeResolutionFallbackUsed,
+        ConditionalXamlExpressionInvalid,
+        StyleSelectorInvalid,
+        StyleSetterPropertyInvalid,
+        ControlThemeTargetTypeInvalid,
+        ControlThemeSetterPropertyInvalid,
+        DuplicateSetterDetected,
+        ControlThemeBasedOnNotFound,
+        ControlThemeBasedOnCycleDetected,
+        DataTemplateDataTypeRecommended,
+        ControlTemplateTargetTypeInvalid,
+        RequiredTemplatePartMissing,
+        TemplatePartWrongType,
+        OptionalTemplatePartMissing,
+        ItemContainerInsideTemplate,
+        TemplateContentTypeInvalid,
+        IncludeSourceMissing,
+        IncludeSourceInvalid,
+        IncludeMergeTargetUnknown,
+        IncludeTargetNotFound,
+        IncludeCycleDetected,
+        RoutedEventHandlerInvalid,
+        DuplicateBuildUriRegistration,
+        HotReloadFallbackUsed,
+        DuplicateGeneratedHintName,
+        TransformRuleParseFailed,
+        TransformRuleEntryInvalid,
+        TransformRuleTypeResolutionFailed,
+        TransformRuleDuplicateAlias,
+        CompileMetricsSummary,
+        CompileMetricsFile,
+        EmissionFailed,
+        InternalError);
+
+    /// <summary>Gets the Core descriptor for an exact diagnostic ID, or null when the ID is unknown.</summary>
+    /// <param name="diagnosticId">The diagnostic ID to look up.</param>
+    /// <returns>The existing catalog descriptor, or null if it is not a Core diagnostic.</returns>
+    public static DiagnosticDescriptor? GetDescriptor(string diagnosticId)
+    {
+        foreach (var descriptor in KnownDescriptors)
+        {
+            if (descriptor.Id == diagnosticId)
+            {
+                return descriptor;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>Gets all Core descriptors in their deterministic declaration order.</summary>
+    /// <returns>The immutable catalog, containing the existing descriptor instances.</returns>
+    public static ImmutableArray<DiagnosticDescriptor> GetKnownDescriptors() => KnownDescriptors;
 }

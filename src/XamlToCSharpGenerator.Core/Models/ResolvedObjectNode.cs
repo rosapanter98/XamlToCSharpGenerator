@@ -24,6 +24,9 @@ public sealed record ResolvedObjectNode(
     ResolvedObjectNodeSemanticFlags SemanticFlags = ResolvedObjectNodeSemanticFlags.None,
     string? ContentPropertyTypeName = null)
 {
+    /// <summary>The access modifier for a generated named-object field; null uses the framework default.</summary>
+    public string? FieldModifier { get; init; }
+
     public bool HasSemantic(ResolvedObjectNodeSemanticFlags semanticFlag)
     {
         return (SemanticFlags & semanticFlag) == semanticFlag;

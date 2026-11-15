@@ -6,7 +6,11 @@ public readonly record struct MarkupExtensionArgument(
     string? Name,
     string Value,
     bool IsNamed,
-    int Position);
+    int Position)
+{
+    /// <summary>The trimmed lexical value before markup escape normalization; null for arguments constructed without source tokens.</summary>
+    public string? RawValue { get; init; }
+}
 
 public readonly record struct MarkupExtensionInfo(
     string Name,

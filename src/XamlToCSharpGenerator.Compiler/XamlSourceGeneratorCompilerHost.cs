@@ -35,11 +35,72 @@ public static class XamlSourceGeneratorCompilerHost
         LastGoodGeneratedSources.Clear();
     }
 
+    /// <summary>Resolve the same effective configuration for post-generation analyzers and the compiler pipeline.</summary>
+    public static GeneratorOptions GetGeneratorOptions(Compilation compilation, AnalyzerConfigOptionsProvider optionsProvider,
+        ImmutableArray<AdditionalText> additionalFiles, System.Threading.CancellationToken cancellationToken = default)
+    {
+        return GetGeneratorOptions(compilation, optionsProvider, additionalFiles, out var issues, cancellationToken);
+    }
+
+    /// <summary>Resolve effective generator options and the issues produced by the same configuration snapshot.</summary>
+    /// <param name="compilation">The compilation used to discover code-based configuration.</param>
+    /// <param name="optionsProvider">The compiler's analyzer configuration options.</param>
+    /// <param name="additionalFiles">Additional files that may include configuration sources.</param>
+    /// <param name="issues">Configuration issues, including errors that callers must report before using fallback options.</param>
+    /// <param name="cancellationToken">Cancellation for reading configuration inputs.</param>
+    /// <returns>The effective options from the configuration snapshot.</returns>
+    public static GeneratorOptions GetGeneratorOptions(Compilation compilation, AnalyzerConfigOptionsProvider optionsProvider,
+        ImmutableArray<AdditionalText> additionalFiles, out ImmutableArray<XamlSourceGenConfigurationIssue> issues,
+        System.Threading.CancellationToken cancellationToken = default)
+    {
+        var files = ImmutableArray.CreateBuilder<ConfigurationFileInput>();
+        foreach (var file in additionalFiles)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            optionsProvider.GetOptions(file).TryGetValue("build_metadata.AdditionalFiles.SourceItemGroup", out var group);
+            if (!FileConfigurationSource.IsSupportedConfigurationFileName(Path.GetFileName(file.Path)) &&
+                !string.Equals(group, "XamlSourceGenConfiguration", StringComparison.OrdinalIgnoreCase)) continue;
+            var content = file.GetText(cancellationToken)?.ToString();
+            if (!string.IsNullOrWhiteSpace(content)) files.Add(new ConfigurationFileInput(file.Path, content!));
+        }
+        var snapshot = BuildConfigurationSnapshot(compilation, optionsProvider, BuildConfigurationFileSnapshot(files.ToImmutable()));
+        issues = snapshot.ConfigurationResult.Issues;
+        return snapshot.Options;
+    }
+
+    private static GeneratorConfigurationSnapshot BuildConfigurationSnapshot(Compilation compilation,
+        AnalyzerConfigOptionsProvider optionsProvider, ImmutableArray<ConfigurationFileInput> configurationFiles)
+    {
+        var globalOptions = optionsProvider.GlobalOptions;
+        var projectDirectory = GetNullableAnalyzerOption(globalOptions, "build_property.MSBuildProjectDirectory");
+        var precedenceIssues = ImmutableArray.CreateBuilder<XamlSourceGenConfigurationIssue>();
+        var sourcePrecedence = ResolveConfigurationSourcePrecedence(globalOptions, precedenceIssues);
+        var hasDefaultConfigurationFile = configurationFiles.Any(static file =>
+            FileConfigurationSource.IsSupportedConfigurationFileName(Path.GetFileName(file.Path)));
+        var builder = new XamlSourceGenConfigurationBuilder()
+            .AddSource(new MsBuildConfigurationSource(globalOptions, sourcePrecedence.MsBuild));
+        foreach (var file in configurationFiles)
+            builder.AddSource(new FileConfigurationSource(file.Path, file.Text, sourcePrecedence.File));
+        if (!hasDefaultConfigurationFile)
+            builder.AddSource(FileConfigurationSource.CreateProjectDefault(sourcePrecedence.ProjectDefaultFile));
+        builder.AddSource(new CodeConfigurationSource(compilation, sourcePrecedence.Code));
+        var result = builder.Build(new XamlSourceGenConfigurationSourceContext
+        {
+            ProjectDirectory = projectDirectory,
+            AssemblyName = compilation.AssemblyName
+        });
+        if (precedenceIssues.Count != 0)
+            result = result with { Issues = result.Issues.AddRange(precedenceIssues.ToImmutable()) };
+        return new GeneratorConfigurationSnapshot(
+            GeneratorOptions.FromConfiguration(result.Configuration, globalOptions, compilation.AssemblyName), result);
+    }
+
     public static void Initialize(
         IncrementalGeneratorInitializationContext context,
         IXamlFrameworkProfile frameworkProfile)
     {
         var transformProvider = frameworkProfile.TransformProvider;
+        var diagnosticProvider = frameworkProfile as IXamlFrameworkDiagnosticProvider;
         var configurationFileInputs = context.AdditionalTextsProvider
             .Combine(context.AnalyzerConfigOptionsProvider)
             .Select((pair, cancellationToken) =>
@@ -74,56 +135,7 @@ public static class XamlSourceGeneratorCompilerHost
         var configurationProvider = context.CompilationProvider
             .Combine(context.AnalyzerConfigOptionsProvider)
             .Combine(configurationFileSnapshot)
-            .Select(static (payload, _) =>
-            {
-                var compilation = payload.Left.Left;
-                var optionsProvider = payload.Left.Right;
-                var configurationFiles = payload.Right;
-                var globalOptions = optionsProvider.GlobalOptions;
-                var projectDirectory = GetNullableAnalyzerOption(globalOptions, "build_property.MSBuildProjectDirectory");
-                var precedenceIssues = ImmutableArray.CreateBuilder<XamlSourceGenConfigurationIssue>();
-                var sourcePrecedence = ResolveConfigurationSourcePrecedence(globalOptions, precedenceIssues);
-                var hasDefaultConfigurationFile = configurationFiles.Any(static file =>
-                    FileConfigurationSource.IsSupportedConfigurationFileName(Path.GetFileName(file.Path)));
-
-                var configurationBuilder = new XamlSourceGenConfigurationBuilder()
-                    .AddSource(new MsBuildConfigurationSource(globalOptions, sourcePrecedence.MsBuild));
-
-                foreach (var configurationFile in configurationFiles)
-                {
-                    configurationBuilder.AddSource(new FileConfigurationSource(
-                        configurationFile.Path,
-                        configurationFile.Text,
-                        sourcePrecedence.File));
-                }
-
-                if (!hasDefaultConfigurationFile)
-                {
-                    configurationBuilder.AddSource(FileConfigurationSource.CreateProjectDefault(sourcePrecedence.ProjectDefaultFile));
-                }
-
-                configurationBuilder.AddSource(new CodeConfigurationSource(compilation, sourcePrecedence.Code));
-
-                var configurationResult = configurationBuilder.Build(new XamlSourceGenConfigurationSourceContext
-                {
-                    ProjectDirectory = projectDirectory,
-                    AssemblyName = compilation.AssemblyName
-                });
-                if (precedenceIssues.Count != 0)
-                {
-                    configurationResult = configurationResult with
-                    {
-                        Issues = configurationResult.Issues.AddRange(precedenceIssues.ToImmutable())
-                    };
-                }
-
-                var generatorOptions = GeneratorOptions.FromConfiguration(
-                    configurationResult.Configuration,
-                    globalOptions,
-                    compilation.AssemblyName);
-
-                return new GeneratorConfigurationSnapshot(generatorOptions, configurationResult);
-            });
+            .Select(static (payload, _) => BuildConfigurationSnapshot(payload.Left.Left, payload.Left.Right, payload.Right));
 
         context.RegisterSourceOutput(
             configurationProvider,
@@ -254,7 +266,8 @@ public static class XamlSourceGeneratorCompilerHost
 
         context.RegisterSourceOutput(
             transformRules,
-            static (sourceContext, rules) => ReportDiagnostics(sourceContext, rules.Diagnostics));
+            (sourceContext, rules) => ReportDiagnostics(sourceContext, rules.Diagnostics,
+                diagnosticProvider: diagnosticProvider));
 
         var parserNamespaceContext = context.CompilationProvider
             .Combine(optionsProvider)
@@ -288,6 +301,18 @@ public static class XamlSourceGeneratorCompilerHost
                 return results.ToImmutable();
             });
         var parsedDocumentsSnapshot = parsedDocuments.Collect();
+        var semanticCompilation = context.CompilationProvider;
+        if (frameworkProfile is IXamlCompilationAugmenter compilationAugmenter)
+        {
+            semanticCompilation = context.CompilationProvider.Combine(parsedDocumentsSnapshot)
+                .Select((snapshot, cancellationToken) =>
+                {
+                    var documents = ImmutableArray.CreateBuilder<XamlDocumentModel>(snapshot.Right.Length);
+                    foreach (var parsed in snapshot.Right)
+                        if (parsed.Document is not null) documents.Add(parsed.Document);
+                    return compilationAugmenter.PrepareCompilation(snapshot.Left, documents.ToImmutable(), cancellationToken);
+                });
+        }
         var globalControlThemeKeys = parsedDocumentsSnapshot
             .Select(static (documents, _) => BuildGlobalControlThemeKeySet(documents));
 
@@ -354,14 +379,15 @@ public static class XamlSourceGeneratorCompilerHost
                 ReportDiagnostics(
                     sourceContext,
                     diagnosticsResult.Diagnostics,
-                    diagnosticsResult.DemoteErrorsToWarnings);
+                    diagnosticsResult.DemoteErrorsToWarnings,
+                    diagnosticProvider);
                 ReportGlobalMetrics(sourceContext, diagnosticsResult);
             });
 
         context.RegisterSourceOutput(
             parsedDocuments
                 .Combine(globalControlThemeKeys)
-                .Combine(context.CompilationProvider.Combine(optionsProvider).Combine(transformRules)),
+                .Combine(semanticCompilation.Combine(optionsProvider).Combine(transformRules)),
             (sourceContext, payload) =>
             {
                 var parsedAndSnapshot = payload.Left;
@@ -405,7 +431,7 @@ public static class XamlSourceGeneratorCompilerHost
 
                     if (parseResult is null)
                     {
-                        ReportDiagnostics(sourceContext, parseDiagnostics, resilienceEnabled);
+                        ReportDiagnostics(sourceContext, parseDiagnostics, resilienceEnabled, diagnosticProvider);
                         usedFallbackSource = TryUseCachedSource(
                             sourceContext,
                             cacheKey,
@@ -419,7 +445,7 @@ public static class XamlSourceGeneratorCompilerHost
 
                     if (parseResult.Precompile == false)
                     {
-                        ReportDiagnostics(sourceContext, parseDiagnostics, resilienceEnabled);
+                        ReportDiagnostics(sourceContext, parseDiagnostics, resilienceEnabled, diagnosticProvider);
                         status = "skipped-precompile";
                         return;
                     }
@@ -427,7 +453,7 @@ public static class XamlSourceGeneratorCompilerHost
                     if (TryCreateNonPartialClassDiagnostic(parseResult, compilation, out var nonPartialClassDiagnostic))
                     {
                         parseDiagnostics = parseDiagnostics.Add(nonPartialClassDiagnostic);
-                        ReportDiagnostics(sourceContext, parseDiagnostics, resilienceEnabled);
+                        ReportDiagnostics(sourceContext, parseDiagnostics, resilienceEnabled, diagnosticProvider);
                         usedFallbackSource = TryUseCachedSource(
                             sourceContext,
                             cacheKey,
@@ -439,7 +465,7 @@ public static class XamlSourceGeneratorCompilerHost
                         return;
                     }
 
-                    ReportDiagnostics(sourceContext, parseDiagnostics, resilienceEnabled);
+                    ReportDiagnostics(sourceContext, parseDiagnostics, resilienceEnabled, diagnosticProvider);
 
                     status = "bind";
                     var bindStart = Stopwatch.GetTimestamp();
@@ -451,7 +477,7 @@ public static class XamlSourceGeneratorCompilerHost
                     semanticDiagnostics = ApplyDefaultDiagnosticPolicy(semanticDiagnostics, options);
                     semanticDiagnosticsCount = semanticDiagnostics.Length;
                     typeResolutionFallbackCount = semanticDiagnostics.Count(static diagnostic => diagnostic.Id == "AXSG0113");
-                    ReportDiagnostics(sourceContext, semanticDiagnostics, resilienceEnabled);
+                    ReportDiagnostics(sourceContext, semanticDiagnostics, resilienceEnabled, diagnosticProvider);
                     if (viewModel is null)
                     {
                         usedFallbackSource = TryUseCachedSource(
@@ -542,60 +568,16 @@ public static class XamlSourceGeneratorCompilerHost
     private static void ReportDiagnostics(
         SourceProductionContext context,
         ImmutableArray<DiagnosticInfo> diagnostics,
-        bool demoteErrorsToWarnings = false)
+        bool demoteErrorsToWarnings = false,
+        IXamlFrameworkDiagnosticProvider? diagnosticProvider = null)
     {
         foreach (var diagnostic in diagnostics)
         {
-            var descriptor = diagnostic.Id switch
-            {
-                "AXSG0001" => DiagnosticCatalog.ParseFailed,
-                "AXSG0002" => DiagnosticCatalog.MissingClassDirective,
-                "AXSG0003" => DiagnosticCatalog.PrecompileDirectiveInvalid,
-                "AXSG0004" => DiagnosticCatalog.SharedDirectiveInvalid,
-                "AXSG0100" => DiagnosticCatalog.TypeResolutionFailed,
-                "AXSG0101" => DiagnosticCatalog.UnsupportedProperty,
-                "AXSG0102" => DiagnosticCatalog.UnsupportedLiteralConversion,
-                "AXSG0103" => DiagnosticCatalog.ChildAttachmentConflict,
-                "AXSG0104" => DiagnosticCatalog.ClassModifierInvalid,
-                "AXSG0105" => DiagnosticCatalog.ClassModifierMismatch,
-                "AXSG0106" => DiagnosticCatalog.ConstructionDirectiveInvalid,
-                "AXSG0107" => DiagnosticCatalog.ConstructionFactoryNotFound,
-                "AXSG0108" => DiagnosticCatalog.ArrayConstructionInvalid,
-                "AXSG0109" => DiagnosticCatalog.ClassMustBePartial,
-                "AXSG0110" => DiagnosticCatalog.CompiledBindingRequiresDataType,
-                "AXSG0111" => DiagnosticCatalog.CompiledBindingPathInvalid,
-                "AXSG0112" => DiagnosticCatalog.TypeResolutionAmbiguous,
-                "AXSG0113" => DiagnosticCatalog.TypeResolutionFallbackUsed,
-                "AXSG0120" => DiagnosticCatalog.ConditionalXamlExpressionInvalid,
-                "AXSG0300" => DiagnosticCatalog.StyleSelectorInvalid,
-                "AXSG0301" => DiagnosticCatalog.StyleSetterPropertyInvalid,
-                "AXSG0302" => DiagnosticCatalog.ControlThemeTargetTypeInvalid,
-                "AXSG0303" => DiagnosticCatalog.ControlThemeSetterPropertyInvalid,
-                "AXSG0304" => DiagnosticCatalog.DuplicateSetterDetected,
-                "AXSG0305" => DiagnosticCatalog.ControlThemeBasedOnNotFound,
-                "AXSG0306" => DiagnosticCatalog.ControlThemeBasedOnCycleDetected,
-                "AXSG0500" => DiagnosticCatalog.DataTemplateDataTypeRecommended,
-                "AXSG0501" => DiagnosticCatalog.ControlTemplateTargetTypeInvalid,
-                "AXSG0502" => DiagnosticCatalog.RequiredTemplatePartMissing,
-                "AXSG0503" => DiagnosticCatalog.TemplatePartWrongType,
-                "AXSG0504" => DiagnosticCatalog.OptionalTemplatePartMissing,
-                "AXSG0505" => DiagnosticCatalog.ItemContainerInsideTemplate,
-                "AXSG0506" => DiagnosticCatalog.TemplateContentTypeInvalid,
-                "AXSG0400" => DiagnosticCatalog.IncludeSourceMissing,
-                "AXSG0401" => DiagnosticCatalog.IncludeSourceInvalid,
-                "AXSG0402" => DiagnosticCatalog.IncludeMergeTargetUnknown,
-                "AXSG0403" => DiagnosticCatalog.IncludeTargetNotFound,
-                "AXSG0404" => DiagnosticCatalog.IncludeCycleDetected,
-                "AXSG0600" => DiagnosticCatalog.RoutedEventHandlerInvalid,
-                "AXSG0601" => DiagnosticCatalog.DuplicateBuildUriRegistration,
-                "AXSG0700" => DiagnosticCatalog.HotReloadFallbackUsed,
-                "AXSG0701" => DiagnosticCatalog.DuplicateGeneratedHintName,
-                "AXSG0900" => DiagnosticCatalog.TransformRuleParseFailed,
-                "AXSG0901" => DiagnosticCatalog.TransformRuleEntryInvalid,
-                "AXSG0902" => DiagnosticCatalog.TransformRuleTypeResolutionFailed,
-                "AXSG0903" => DiagnosticCatalog.TransformRuleDuplicateAlias,
-                _ => DiagnosticCatalog.InternalError,
-            };
+            // These descriptors are reported directly elsewhere; retain the host's existing fallback for them.
+            var descriptor = diagnostic.Id is "AXSG0200" or "AXSG0800" or "AXSG0801" or "AXSG9000"
+                ? null
+                : DiagnosticCatalog.GetDescriptor(diagnostic.Id);
+            descriptor ??= diagnosticProvider?.GetDiagnosticDescriptor(diagnostic.Id) ?? DiagnosticCatalog.InternalError;
 
             if (diagnostic.IsError && demoteErrorsToWarnings)
             {

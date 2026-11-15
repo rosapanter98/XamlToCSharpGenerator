@@ -12,5 +12,9 @@ public enum ResolvedObjectNodeSemanticFlags
     StaticResourceMarkupExtension = 1 << 3,
     IsResourceDictionary = 1 << 4,
     CanBeDeferredResource = 1 << 5,
-    IsNotSharedDeferredResource = 1 << 6
+    IsNotSharedDeferredResource = 1 << 6,
+    /// <summary>The factory expression supplies the final value; do not reinitialize or re-evaluate it.</summary>
+    IsProvidedValue = 1 << 7,
+    /// <summary>Descendants belong to a local namescope rather than the enclosing view's named fields.</summary>
+    CreatesNameScope = 1 << 8
 }

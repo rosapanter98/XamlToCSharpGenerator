@@ -66,7 +66,7 @@ public sealed class MarkupExpressionParser
                             Name: null,
                             Value: normalizedArgument,
                             IsNamed: false,
-                            Position: position++));
+                            Position: position++) { RawValue = argument.Trim() });
                         continue;
                     case XamlMarkupNamedArgumentParseStatus.Parsed:
                         var normalizedArgumentValue = XamlMarkupArgumentSemantics.NormalizeValueToken(argumentValue);
@@ -75,7 +75,7 @@ public sealed class MarkupExpressionParser
                             Name: key,
                             Value: normalizedArgumentValue,
                             IsNamed: true,
-                            Position: position++));
+                            Position: position++) { RawValue = argumentValue.Trim() });
                         continue;
                 }
 
@@ -85,7 +85,7 @@ public sealed class MarkupExpressionParser
                     Name: null,
                     Value: normalizedPositionalArgument,
                     IsNamed: false,
-                    Position: position++));
+                    Position: position++) { RawValue = argument.Trim() });
             }
         }
 

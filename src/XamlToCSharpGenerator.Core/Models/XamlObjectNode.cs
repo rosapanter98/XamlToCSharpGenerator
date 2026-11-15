@@ -22,4 +22,11 @@ public sealed record XamlObjectNode(
     int Column,
     ConditionalXamlExpression? Condition = null,
     string? RawTextContent = null,
-    bool? IsShared = null);
+    bool? IsShared = null)
+{
+    /// <summary>Lexical name origin and location; null for unnamed or synthetic nodes. Name retains its legacy merged value.</summary>
+    public XamlNameDeclaration? NameDeclaration { get; init; }
+
+    /// <summary>XML namespace bindings in scope at this element; null for synthetic nodes without scope metadata.</summary>
+    public ImmutableDictionary<string, string>? XmlNamespaces { get; init; }
+}

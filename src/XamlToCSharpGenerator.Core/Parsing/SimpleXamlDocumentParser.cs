@@ -115,7 +115,8 @@ public sealed class SimpleXamlDocumentParser : IXamlDocumentParser
                 ignoredNamespaces,
                 conditionalNamespacesByRawUri,
                 diagnostics,
-                input.FilePath);
+                input.FilePath,
+                xmlNamespaces);
             var namedElements = CollectNamedElements(rootObject);
             var model = new XamlDocumentModel(
                 FilePath: input.FilePath,
@@ -192,8 +193,10 @@ public sealed class SimpleXamlDocumentParser : IXamlDocumentParser
         ImmutableHashSet<string> ignoredNamespaces,
         ImmutableDictionary<string, ConditionalXamlExpression> conditionalNamespacesByRawUri,
         ImmutableArray<DiagnosticInfo>.Builder diagnostics,
-        string filePath)
+        string filePath,
+        ImmutableDictionary<string, string> inheritedXmlNamespaces)
     {
+        var xmlNamespaces = ApplyNamespaceDeclarations(element, inheritedXmlNamespaces);
         var propertyAssignments = ImmutableArray.CreateBuilder<XamlPropertyAssignment>();
         var childObjects = ImmutableArray.CreateBuilder<XamlObjectNode>();
         var propertyElements = ImmutableArray.CreateBuilder<XamlPropertyElement>();
@@ -205,8 +208,8 @@ public sealed class SimpleXamlDocumentParser : IXamlDocumentParser
         var isArrayDirective = IsXamlDirectiveElement(element, "Array");
         string? key = null;
         bool? isShared = null;
-        string? xName = null;
-        string? plainName = null;
+        XamlNameDeclaration? xName = null;
+        XamlNameDeclaration? plainName = null;
         string? fieldModifier = null;
         string? dataType = null;
         bool? compileBindings = null;
@@ -240,7 +243,7 @@ public sealed class SimpleXamlDocumentParser : IXamlDocumentParser
                     }
                     else if (attribute.Name.LocalName == "Name")
                     {
-                        xName = attribute.Value;
+                        xName = ReadNameDeclaration(attribute, isDirective: true);
                     }
                     else if (attribute.Name.LocalName == "FieldModifier")
                     {
@@ -273,7 +276,7 @@ public sealed class SimpleXamlDocumentParser : IXamlDocumentParser
                 {
                     if (attribute.Name.LocalName == "Name")
                     {
-                        plainName = attribute.Value;
+                        plainName = ReadNameDeclaration(attribute, isDirective: false);
                     }
                     else if (isArrayDirective &&
                              attribute.Name.LocalName.Equals("Type", StringComparison.Ordinal))
@@ -304,7 +307,8 @@ public sealed class SimpleXamlDocumentParser : IXamlDocumentParser
                 Column: lineInfo.HasLineInfo() ? lineInfo.LinePosition : 1));
         }
 
-        var name = xName ?? plainName;
+        var nameDeclaration = xName ?? plainName;
+        var name = nameDeclaration?.Name;
         var typeArguments = XamlTypeArgumentListSemantics.Parse(typeArgumentsValue);
         var arrayItemType = !string.IsNullOrWhiteSpace(xamlArrayItemType)
             ? xamlArrayItemType
@@ -316,6 +320,7 @@ public sealed class SimpleXamlDocumentParser : IXamlDocumentParser
         {
             if (IsXamlDirectiveElement(child, "Arguments"))
             {
+                var argumentNamespaces = ApplyNamespaceDeclarations(child, xmlNamespaces);
                 foreach (var objectValue in child.Elements())
                 {
                     if (ShouldIgnoreElement(objectValue, ignoredNamespaces))
@@ -328,7 +333,8 @@ public sealed class SimpleXamlDocumentParser : IXamlDocumentParser
                         ignoredNamespaces,
                         conditionalNamespacesByRawUri,
                         diagnostics,
-                        filePath));
+                        filePath,
+                        argumentNamespaces));
                 }
 
                 continue;
@@ -336,6 +342,7 @@ public sealed class SimpleXamlDocumentParser : IXamlDocumentParser
 
             if (IsPropertyElement(child))
             {
+                var propertyNamespaces = ApplyNamespaceDeclarations(child, xmlNamespaces);
                 var objectValues = ImmutableArray.CreateBuilder<XamlObjectNode>();
                 foreach (var objectValue in child.Elements())
                 {
@@ -349,7 +356,8 @@ public sealed class SimpleXamlDocumentParser : IXamlDocumentParser
                         ignoredNamespaces,
                         conditionalNamespacesByRawUri,
                         diagnostics,
-                        filePath));
+                        filePath,
+                        propertyNamespaces));
                 }
 
                 var lineInfo = (IXmlLineInfo)child;
@@ -365,7 +373,7 @@ public sealed class SimpleXamlDocumentParser : IXamlDocumentParser
                     Line: lineInfo.HasLineInfo() ? lineInfo.LineNumber : 1,
                     Column: lineInfo.HasLineInfo() ? lineInfo.LinePosition : 1,
                     TextContent: propertyElementTextContent,
-                    RawTextContent: propertyElementRawTextContent));
+                    RawTextContent: propertyElementRawTextContent) { XmlNamespaces = propertyNamespaces });
                 continue;
             }
 
@@ -379,7 +387,8 @@ public sealed class SimpleXamlDocumentParser : IXamlDocumentParser
                 ignoredNamespaces,
                 conditionalNamespacesByRawUri,
                 diagnostics,
-                filePath));
+                filePath,
+                xmlNamespaces));
         }
 
         var elementLineInfo = (IXmlLineInfo)element;
@@ -403,7 +412,32 @@ public sealed class SimpleXamlDocumentParser : IXamlDocumentParser
             PropertyElements: propertyElements.ToImmutable(),
             Line: elementLineInfo.HasLineInfo() ? elementLineInfo.LineNumber : 1,
             Column: elementLineInfo.HasLineInfo() ? elementLineInfo.LinePosition : 1,
-            RawTextContent: rawTextContent);
+            RawTextContent: rawTextContent) { XmlNamespaces = xmlNamespaces, NameDeclaration = nameDeclaration };
+    }
+
+    private static XamlNameDeclaration ReadNameDeclaration(XAttribute attribute, bool isDirective)
+    {
+        var lineInfo = (IXmlLineInfo)attribute;
+        return new XamlNameDeclaration(attribute.Value, isDirective,
+            lineInfo.HasLineInfo() ? lineInfo.LineNumber : 1,
+            lineInfo.HasLineInfo() ? lineInfo.LinePosition : 1);
+    }
+
+    private static ImmutableDictionary<string, string> ApplyNamespaceDeclarations(
+        XElement element, ImmutableDictionary<string, string> inherited)
+    {
+        var scope = inherited;
+        foreach (var attribute in element.Attributes())
+        {
+            if (!attribute.IsNamespaceDeclaration)
+                continue;
+
+            var prefix = attribute.Name.LocalName == "xmlns" ? string.Empty : attribute.Name.LocalName;
+            var xmlNamespace = XamlConditionalNamespaceUtilities.NormalizeXmlNamespace(attribute.Value);
+            if (!scope.TryGetValue(prefix, out var current) || current != xmlNamespace)
+                scope = scope.SetItem(prefix, xmlNamespace);
+        }
+        return scope;
     }
 
     private static void ReportInvalidSharedDirective(
@@ -691,7 +725,7 @@ public sealed class SimpleXamlDocumentParser : IXamlDocumentParser
                     XmlTypeName: node.XmlTypeName,
                     FieldModifier: node.FieldModifier,
                     Line: node.Line,
-                    Column: node.Column));
+                    Column: node.Column) { XmlNamespaces = node.XmlNamespaces, TypeArguments = node.TypeArguments });
             }
 
             foreach (var child in node.ChildObjects)

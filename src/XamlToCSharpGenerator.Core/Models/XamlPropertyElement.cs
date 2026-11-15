@@ -10,4 +10,8 @@ public sealed record XamlPropertyElement(
     int Column,
     ConditionalXamlExpression? Condition = null,
     string? TextContent = null,
-    string? RawTextContent = null);
+    string? RawTextContent = null)
+{
+    /// <summary>XML namespace bindings in scope at this element; null for synthetic nodes without scope metadata.</summary>
+    public ImmutableDictionary<string, string>? XmlNamespaces { get; init; }
+}

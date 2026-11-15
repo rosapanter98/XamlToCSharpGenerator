@@ -1,12 +1,17 @@
 using System;
+using System.Collections.Immutable;
 
 namespace XamlToCSharpGenerator.Core.Models;
 
+/// <param name="BindingKind">Optional framework-owned lowering kind for preserved binding values.</param>
+/// <param name="ProvidedMarkupArguments">Optional already-provided argument values, matched to original markup argument ordinal paths.</param>
 public sealed record ResolvedFrameworkPropertyPayload(
     string FrameworkId,
     string? PropertyOwnerTypeName,
     string? PropertyFieldName,
-    string? ValuePriorityExpression = null)
+    string? ValuePriorityExpression = null,
+    string? BindingKind = null,
+    ImmutableArray<ResolvedProvidedMarkupArgument> ProvidedMarkupArguments = default)
 {
     public bool IsFramework(string frameworkId)
     {
