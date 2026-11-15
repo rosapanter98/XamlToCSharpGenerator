@@ -16,6 +16,9 @@ public sealed record ResolvedPropertyElementAssignment(
     bool PreserveBindingValue = false,
     ImmutableArray<ResolvedCollectionAddInstruction> CollectionAddInstructions = default)
 {
+    /// <summary>Whether the framework requires a direct logical child to be assigned before its initialization completes.</summary>
+    public bool UseTopDownInitialization { get; init; }
+
     // Compatibility constructor retained while Avalonia call sites migrate.
     public ResolvedPropertyElementAssignment(
         string PropertyName,
