@@ -13,6 +13,9 @@ public sealed record ResolvedFrameworkPropertyPayload(
     string? BindingKind = null,
     ImmutableArray<ResolvedProvidedMarkupArgument> ProvidedMarkupArguments = default)
 {
+    /// <summary>Whether the framework adapter should assign through the bound property field instead of a CLR or attached setter; false retains its existing assignment policy.</summary>
+    public bool UsePropertyFieldForAssignment { get; init; }
+
     public bool IsFramework(string frameworkId)
     {
         return string.Equals(FrameworkId, frameworkId, StringComparison.Ordinal);
