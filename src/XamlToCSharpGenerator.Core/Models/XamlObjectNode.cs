@@ -24,6 +24,9 @@ public sealed record XamlObjectNode(
     string? RawTextContent = null,
     bool? IsShared = null)
 {
+    /// <summary>Whether the nearest xml:space declaration selects preserve; false includes an explicit default reset.</summary>
+    public bool PreserveWhitespace { get; init; }
+
     /// <summary>Lexical name origin and location; null for unnamed or synthetic nodes. Name retains its legacy merged value.</summary>
     public XamlNameDeclaration? NameDeclaration { get; init; }
 

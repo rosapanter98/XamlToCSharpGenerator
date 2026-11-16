@@ -373,7 +373,14 @@ public sealed class SimpleXamlDocumentParser : IXamlDocumentParser
                     Line: lineInfo.HasLineInfo() ? lineInfo.LineNumber : 1,
                     Column: lineInfo.HasLineInfo() ? lineInfo.LinePosition : 1,
                     TextContent: propertyElementTextContent,
-                    RawTextContent: propertyElementRawTextContent) { XmlNamespaces = propertyNamespaces });
+                    RawTextContent: propertyElementRawTextContent)
+                {
+                    XmlNamespaces = propertyNamespaces,
+                    TextSegments = ReadTextSegments(child),
+                    PreserveWhitespace = PreservesWhitespace(child),
+                    HasNamespaceDeclarations = child.Attributes().Any(attribute => attribute.IsNamespaceDeclaration),
+                    Attributes = ReadPropertyElementAttributes(child, ignoredNamespaces, conditionalNamespacesByRawUri)
+                });
                 continue;
             }
 
@@ -412,7 +419,12 @@ public sealed class SimpleXamlDocumentParser : IXamlDocumentParser
             PropertyElements: propertyElements.ToImmutable(),
             Line: elementLineInfo.HasLineInfo() ? elementLineInfo.LineNumber : 1,
             Column: elementLineInfo.HasLineInfo() ? elementLineInfo.LinePosition : 1,
-            RawTextContent: rawTextContent) { XmlNamespaces = xmlNamespaces, NameDeclaration = nameDeclaration };
+            RawTextContent: rawTextContent)
+        {
+            XmlNamespaces = xmlNamespaces,
+            NameDeclaration = nameDeclaration,
+            PreserveWhitespace = PreservesWhitespace(element)
+        };
     }
 
     private static XamlNameDeclaration ReadNameDeclaration(XAttribute attribute, bool isDirective)
@@ -494,6 +506,53 @@ public sealed class SimpleXamlDocumentParser : IXamlDocumentParser
                 XmlSpace.None));
 
         return XDocument.Load(reader, LoadOptions.SetLineInfo | LoadOptions.PreserveWhitespace);
+    }
+
+    private static ImmutableArray<string> ReadTextSegments(XElement element)
+    {
+        var segments = ImmutableArray.CreateBuilder<string>();
+        foreach (var node in element.Nodes())
+        {
+            if (node is XText text)
+                segments.Add(text.Value);
+        }
+        return segments.ToImmutable();
+    }
+
+    private static bool PreservesWhitespace(XElement element)
+    {
+        foreach (var ancestor in element.AncestorsAndSelf())
+        {
+            if (ancestor.Attribute(XNamespace.Xml + "space") is { } space)
+                return string.Equals(space.Value, "preserve", StringComparison.Ordinal);
+        }
+        return false;
+    }
+
+    private static ImmutableArray<XamlPropertyAssignment> ReadPropertyElementAttributes(
+        XElement element,
+        ImmutableHashSet<string> ignoredNamespaces,
+        ImmutableDictionary<string, ConditionalXamlExpression> conditionalNamespacesByRawUri)
+    {
+        var attributes = ImmutableArray.CreateBuilder<XamlPropertyAssignment>();
+        foreach (var attribute in element.Attributes())
+        {
+            if (attribute.IsNamespaceDeclaration || ShouldIgnoreAttribute(attribute, ignoredNamespaces))
+                continue;
+
+            var lineInfo = (IXmlLineInfo)attribute;
+            var propertyName = attribute.Name.LocalName;
+            attributes.Add(new XamlPropertyAssignment(
+                PropertyName: propertyName,
+                XmlNamespace: XamlConditionalNamespaceUtilities.NormalizeXmlNamespace(attribute.Name.NamespaceName),
+                Value: attribute.Value,
+                IsAttached: XamlPropertyElementSemantics.IsAttachedPropertyToken(propertyName),
+                Condition: XamlConditionalNamespaceUtilities.TryGetConditionalExpression(
+                    attribute.Name.NamespaceName, conditionalNamespacesByRawUri),
+                Line: lineInfo.HasLineInfo() ? lineInfo.LineNumber : 1,
+                Column: lineInfo.HasLineInfo() ? lineInfo.LinePosition : 1));
+        }
+        return attributes.ToImmutable();
     }
 
     private string? TryGetInlineTextContent(XElement element)

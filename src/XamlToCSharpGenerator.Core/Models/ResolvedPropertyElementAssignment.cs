@@ -16,6 +16,12 @@ public sealed record ResolvedPropertyElementAssignment(
     bool PreserveBindingValue = false,
     ImmutableArray<ResolvedCollectionAddInstruction> CollectionAddInstructions = default)
 {
+    /// <summary>Whether this wrapper has validated scalar text semantics instead of object-value semantics; false preserves the existing object path.</summary>
+    public bool IsScalarText { get; init; }
+
+    /// <summary>The typed scalar value; null with IsScalarText true represents a validated wrapper that makes no assignment.</summary>
+    public ResolvedValueConversionResult? ScalarValue { get; init; }
+
     /// <summary>Whether the framework requires a direct logical child to be assigned before its initialization completes.</summary>
     public bool UseTopDownInitialization { get; init; }
 
