@@ -22,7 +22,7 @@ public sealed record ResolvedPropertyElementAssignment(
     /// <summary>The typed scalar value; null with IsScalarText true represents a validated wrapper that makes no assignment.</summary>
     public ResolvedValueConversionResult? ScalarValue { get; init; }
 
-    /// <summary>Whether the framework requires a direct logical child to be assigned before its initialization completes.</summary>
+    /// <summary>Whether the framework assigns a scalar property's ordinary object value before that value's initialization completes.</summary>
     public bool UseTopDownInitialization { get; init; }
 
     /// <summary>The CLR receiver type needed to access the selected member past a hiding declaration; null preserves ordinary receiver access.</summary>
