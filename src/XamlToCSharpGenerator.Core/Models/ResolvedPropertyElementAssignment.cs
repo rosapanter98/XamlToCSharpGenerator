@@ -25,6 +25,9 @@ public sealed record ResolvedPropertyElementAssignment(
     /// <summary>Whether the framework requires a direct logical child to be assigned before its initialization completes.</summary>
     public bool UseTopDownInitialization { get; init; }
 
+    /// <summary>The bound target for an admitted scalar object value; null preserves the existing object-value assignment policy.</summary>
+    public ResolvedPropertyValueTarget? ScalarObjectTarget { get; init; }
+
     // Compatibility constructor retained while Avalonia call sites migrate.
     public ResolvedPropertyElementAssignment(
         string PropertyName,
