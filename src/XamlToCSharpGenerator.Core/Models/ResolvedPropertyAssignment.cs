@@ -18,6 +18,12 @@ public sealed record ResolvedPropertyAssignment(
     bool IsInitOnlyClrProperty = false,
     bool IsRequiredClrProperty = false)
 {
+    /// <summary>
+    /// The CLR receiver type required to access the selected member past a hiding
+    /// declaration; null preserves ordinary receiver access.
+    /// </summary>
+    public string? ClrPropertyAccessTypeName { get; init; }
+
     // Compatibility constructor retained while Avalonia call sites migrate.
     public ResolvedPropertyAssignment(
         string PropertyName,
