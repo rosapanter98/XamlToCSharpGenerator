@@ -24,6 +24,9 @@ public sealed record ResolvedObjectNode(
     ResolvedObjectNodeSemanticFlags SemanticFlags = ResolvedObjectNodeSemanticFlags.None,
     string? ContentPropertyTypeName = null)
 {
+    /// <summary>Optional framework-owned assignment metadata for the resolved scalar content property; null preserves the framework's default content assignment policy.</summary>
+    public ResolvedFrameworkPropertyPayload? ContentPropertyPayload { get; init; }
+
     /// <summary>The access modifier for a generated named-object field; null uses the framework default.</summary>
     public string? FieldModifier { get; init; }
 
