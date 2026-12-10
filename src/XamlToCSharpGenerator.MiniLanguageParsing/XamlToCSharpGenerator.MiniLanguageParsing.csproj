@@ -5,10 +5,11 @@
     <PackageId>XamlToCSharpGenerator.MiniLanguageParsing</PackageId>
     <Description>Reusable low-allocation parsers and tokenizers for XAML mini languages (selectors, binding paths, markup fragments).</Description>
     <PackageTags>$(PackageTags);bindings;parser;selectors</PackageTags>
+    <XamlToCSharpGeneratorImmutableVersion Condition="'$(XamlToCSharpGeneratorImmutableVersion)' == ''">8.0.0</XamlToCSharpGeneratorImmutableVersion>
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="System.Collections.Immutable" Version="8.0.0" />
+    <PackageReference Include="System.Collections.Immutable" Version="$(XamlToCSharpGeneratorImmutableVersion)" />
     <PackageReference Include="System.Memory" Version="4.5.5" />
   </ItemGroup>
 </Project>

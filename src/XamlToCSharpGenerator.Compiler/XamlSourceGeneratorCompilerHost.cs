@@ -51,27 +51,57 @@ public static class XamlSourceGeneratorCompilerHost
     /// <returns>The effective options from the configuration snapshot.</returns>
     public static GeneratorOptions GetGeneratorOptions(Compilation compilation, AnalyzerConfigOptionsProvider optionsProvider,
         ImmutableArray<AdditionalText> additionalFiles, out ImmutableArray<XamlSourceGenConfigurationIssue> issues,
-        System.Threading.CancellationToken cancellationToken = default)
+        System.Threading.CancellationToken cancellationToken = default) =>
+        GetGeneratorOptionsCore(compilation, optionsProvider, additionalFiles, null, out issues, cancellationToken);
+
+    /// <summary>Resolve generator options with the framework profile used by incremental compilation.</summary>
+    /// <param name="compilation">The compilation used to discover code-based configuration.</param>
+    /// <param name="optionsProvider">The compiler's analyzer configuration options.</param>
+    /// <param name="additionalFiles">Additional files that may include configuration sources.</param>
+    /// <param name="frameworkProfile">The framework profile that may map global configuration option names.</param>
+    /// <param name="issues">Configuration issues, including errors that callers must report before using fallback options.</param>
+    /// <param name="cancellationToken">Cancellation for reading configuration inputs.</param>
+    /// <returns>The effective options from the configuration snapshot.</returns>
+    public static GeneratorOptions GetGeneratorOptions(Compilation compilation, AnalyzerConfigOptionsProvider optionsProvider,
+        ImmutableArray<AdditionalText> additionalFiles, IXamlFrameworkProfile frameworkProfile,
+        out ImmutableArray<XamlSourceGenConfigurationIssue> issues,
+        System.Threading.CancellationToken cancellationToken = default) =>
+        GetGeneratorOptionsCore(compilation, optionsProvider, additionalFiles,
+            frameworkProfile as IXamlFrameworkConfigurationOptionsProvider, out issues, cancellationToken);
+
+    private static GeneratorOptions GetGeneratorOptionsCore(Compilation compilation, AnalyzerConfigOptionsProvider optionsProvider,
+        ImmutableArray<AdditionalText> additionalFiles, IXamlFrameworkConfigurationOptionsProvider? configurationOptionsProvider,
+        out ImmutableArray<XamlSourceGenConfigurationIssue> issues, System.Threading.CancellationToken cancellationToken)
     {
         var files = ImmutableArray.CreateBuilder<ConfigurationFileInput>();
+        var readIssues = ImmutableArray.CreateBuilder<XamlSourceGenConfigurationIssue>();
         foreach (var file in additionalFiles)
         {
             cancellationToken.ThrowIfCancellationRequested();
             optionsProvider.GetOptions(file).TryGetValue("build_metadata.AdditionalFiles.SourceItemGroup", out var group);
             if (!FileConfigurationSource.IsSupportedConfigurationFileName(Path.GetFileName(file.Path)) &&
                 !string.Equals(group, "XamlSourceGenConfiguration", StringComparison.OrdinalIgnoreCase)) continue;
-            var content = file.GetText(cancellationToken)?.ToString();
+            var content = ReadAdditionalInput(file, "configuration", cancellationToken, out var failure);
+            if (failure is not null)
+            {
+                readIssues.Add(new XamlSourceGenConfigurationIssue(
+                    failure.Id, XamlSourceGenConfigurationIssueSeverity.Error, failure.Message, failure.FilePath));
+            }
             if (!string.IsNullOrWhiteSpace(content)) files.Add(new ConfigurationFileInput(file.Path, content!));
         }
-        var snapshot = BuildConfigurationSnapshot(compilation, optionsProvider, BuildConfigurationFileSnapshot(files.ToImmutable()));
-        issues = snapshot.ConfigurationResult.Issues;
+        var snapshot = BuildConfigurationSnapshot(compilation, optionsProvider, BuildConfigurationFileSnapshot(files.ToImmutable()),
+            configurationOptionsProvider);
+        issues = snapshot.ConfigurationResult.Issues.AddRange(readIssues);
         return snapshot.Options;
     }
 
     private static GeneratorConfigurationSnapshot BuildConfigurationSnapshot(Compilation compilation,
-        AnalyzerConfigOptionsProvider optionsProvider, ImmutableArray<ConfigurationFileInput> configurationFiles)
+        AnalyzerConfigOptionsProvider optionsProvider, ImmutableArray<ConfigurationFileInput> configurationFiles,
+        IXamlFrameworkConfigurationOptionsProvider? configurationOptionsProvider)
     {
         var globalOptions = optionsProvider.GlobalOptions;
+        if (configurationOptionsProvider is not null)
+            globalOptions = configurationOptionsProvider.MapGlobalOptions(globalOptions);
         var projectDirectory = GetNullableAnalyzerOption(globalOptions, "build_property.MSBuildProjectDirectory");
         var precedenceIssues = ImmutableArray.CreateBuilder<XamlSourceGenConfigurationIssue>();
         var sourcePrecedence = ResolveConfigurationSourcePrecedence(globalOptions, precedenceIssues);
@@ -101,7 +131,9 @@ public static class XamlSourceGeneratorCompilerHost
     {
         var transformProvider = frameworkProfile.TransformProvider;
         var diagnosticProvider = frameworkProfile as IXamlFrameworkDiagnosticProvider;
-        var configurationFileInputs = context.AdditionalTextsProvider
+        var diagnosticPresentation = frameworkProfile as IXamlFrameworkDiagnosticPresentation;
+        var configurationOptionsProvider = frameworkProfile as IXamlFrameworkConfigurationOptionsProvider;
+        var configurationFileReads = context.AdditionalTextsProvider
             .Combine(context.AnalyzerConfigOptionsProvider)
             .Select((pair, cancellationToken) =>
             {
@@ -114,39 +146,35 @@ public static class XamlSourceGeneratorCompilerHost
                 if (!FileConfigurationSource.IsSupportedConfigurationFileName(fileName) &&
                     !string.Equals(sourceItemGroup, "XamlSourceGenConfiguration", StringComparison.OrdinalIgnoreCase))
                 {
-                    return null;
+                    return default(AdditionalInputRead<ConfigurationFileInput>);
                 }
 
-                var content = text.GetText(cancellationToken)?.ToString();
-                if (string.IsNullOrWhiteSpace(content))
-                {
-                    return null;
-                }
+                var content = ReadAdditionalInput(text, "configuration", cancellationToken, out var failure);
+                var input = string.IsNullOrWhiteSpace(content) ? null : new ConfigurationFileInput(text.Path, content!);
+                return new AdditionalInputRead<ConfigurationFileInput>(input, failure);
+            });
 
-                return new ConfigurationFileInput(text.Path, content!);
-            })
-            .Where(static input => input is not null)
-            .Select(static (input, _) => input!);
-
-        var configurationFileSnapshot = configurationFileInputs
+        var configurationFileSnapshot = SelectReadableInputs(context, configurationFileReads, diagnosticPresentation)
             .Collect()
             .Select(static (inputs, _) => BuildConfigurationFileSnapshot(inputs));
 
         var configurationProvider = context.CompilationProvider
             .Combine(context.AnalyzerConfigOptionsProvider)
             .Combine(configurationFileSnapshot)
-            .Select(static (payload, _) => BuildConfigurationSnapshot(payload.Left.Left, payload.Left.Right, payload.Right));
+            .Select((payload, _) => BuildConfigurationSnapshot(payload.Left.Left, payload.Left.Right, payload.Right,
+                configurationOptionsProvider));
 
         context.RegisterSourceOutput(
             configurationProvider,
-            static (sourceContext, snapshot) => ReportConfigurationIssues(sourceContext, snapshot.ConfigurationResult.Issues));
+            (sourceContext, snapshot) => ReportConfigurationIssues(sourceContext, snapshot.ConfigurationResult.Issues,
+                diagnosticPresentation));
 
         var optionsProvider = configurationProvider
             .Select(static (snapshot, _) => snapshot.Options);
         var semanticBinder = frameworkProfile.CreateSemanticBinder();
         var emitter = frameworkProfile.CreateEmitter();
 
-        var xamlInputs = context.AdditionalTextsProvider
+        var xamlReads = context.AdditionalTextsProvider
             .Combine(context.AnalyzerConfigOptionsProvider)
             .Combine(optionsProvider)
             .Select((pair, cancellationToken) =>
@@ -157,12 +185,12 @@ public static class XamlSourceGeneratorCompilerHost
 
                 if (!generatorOptions.IsEnabled)
                 {
-                    return null;
+                    return default(AdditionalInputRead<XamlFileInput>);
                 }
 
                 if (!frameworkProfile.BuildContract.IsXamlPath(text.Path))
                 {
-                    return null;
+                    return default;
                 }
 
                 var metadataOptions = optionsProvider.GetOptions(text);
@@ -170,33 +198,31 @@ public static class XamlSourceGeneratorCompilerHost
 
                 if (!frameworkProfile.BuildContract.IsXamlSourceItemGroup(sourceItemGroup))
                 {
-                    return null;
+                    return default;
                 }
 
                 metadataOptions.TryGetValue(frameworkProfile.BuildContract.TargetPathMetadataName, out var targetPath);
-                var textContent = text.GetText(cancellationToken)?.ToString();
+                var textContent = ReadAdditionalInput(text, "XAML", cancellationToken, out var failure);
                 if (string.IsNullOrWhiteSpace(textContent))
                 {
-                    return null;
+                    return new AdditionalInputRead<XamlFileInput>(null, failure);
                 }
 
                 var normalizedTargetPath = string.IsNullOrWhiteSpace(targetPath) ? Path.GetFileName(text.Path) : targetPath!;
                 var normalizedSourceItemGroup = frameworkProfile.BuildContract.NormalizeSourceItemGroup(sourceItemGroup);
 
-                return new XamlFileInput(
+                return new AdditionalInputRead<XamlFileInput>(new XamlFileInput(
                     FilePath: text.Path,
                     TargetPath: normalizedTargetPath,
                     SourceItemGroup: normalizedSourceItemGroup,
-                    Text: textContent!);
-            })
-            .Where(static input => input is not null)
-            .Select(static (input, _) => input!);
+                    Text: textContent!), null);
+            });
 
-        var uniqueXamlInputs = xamlInputs
+        var uniqueXamlInputs = SelectReadableInputs(context, xamlReads, diagnosticPresentation)
             .Collect()
             .Select(static (inputs, _) => BuildUniqueXamlInputSnapshot(inputs));
 
-        var transformRuleInputs = context.AdditionalTextsProvider
+        var transformRuleReads = context.AdditionalTextsProvider
             .Combine(context.AnalyzerConfigOptionsProvider)
             .Combine(optionsProvider)
             .Select((pair, cancellationToken) =>
@@ -206,33 +232,24 @@ public static class XamlSourceGeneratorCompilerHost
                 var generatorOptions = pair.Right;
                 if (!generatorOptions.IsEnabled)
                 {
-                    return null;
+                    return default(AdditionalInputRead<XamlFrameworkTransformRuleInput>);
                 }
 
                 var metadataOptions = optionsProvider.GetOptions(text);
                 metadataOptions.TryGetValue(frameworkProfile.BuildContract.SourceItemGroupMetadataName, out var sourceItemGroup);
                 if (!frameworkProfile.BuildContract.IsTransformRuleSourceItemGroup(sourceItemGroup))
                 {
-                    return null;
+                    return default;
                 }
 
-                var textContent = text.GetText(cancellationToken)?.ToString();
-                if (textContent is null)
-                {
-                    return null;
-                }
+                var textContent = ReadAdditionalInput(text, "transform rule", cancellationToken, out var failure);
+                var input = string.IsNullOrWhiteSpace(textContent)
+                    ? null
+                    : new XamlFrameworkTransformRuleInput(text.Path, textContent!);
+                return new AdditionalInputRead<XamlFrameworkTransformRuleInput>(input, failure);
+            });
 
-                if (textContent.Trim().Length == 0)
-                {
-                    return null;
-                }
-
-                return new XamlFrameworkTransformRuleInput(text.Path, textContent);
-            })
-            .Where(static input => input is not null)
-            .Select(static (input, _) => input!);
-
-        var uniqueTransformRuleInputs = transformRuleInputs
+        var uniqueTransformRuleInputs = SelectReadableInputs(context, transformRuleReads, diagnosticPresentation)
             .Collect()
             .Select(static (inputs, _) => BuildUniqueTransformRuleInputSnapshot(inputs));
 
@@ -267,7 +284,7 @@ public static class XamlSourceGeneratorCompilerHost
         context.RegisterSourceOutput(
             transformRules,
             (sourceContext, rules) => ReportDiagnostics(sourceContext, rules.Diagnostics,
-                diagnosticProvider: diagnosticProvider));
+                diagnosticProvider: diagnosticProvider, diagnosticPresentation: diagnosticPresentation));
 
         var parserNamespaceContext = context.CompilationProvider
             .Combine(optionsProvider)
@@ -380,8 +397,9 @@ public static class XamlSourceGeneratorCompilerHost
                     sourceContext,
                     diagnosticsResult.Diagnostics,
                     diagnosticsResult.DemoteErrorsToWarnings,
-                    diagnosticProvider);
-                ReportGlobalMetrics(sourceContext, diagnosticsResult);
+                    diagnosticProvider,
+                    diagnosticPresentation);
+                ReportGlobalMetrics(sourceContext, diagnosticsResult, diagnosticPresentation);
             });
 
         context.RegisterSourceOutput(
@@ -431,21 +449,22 @@ public static class XamlSourceGeneratorCompilerHost
 
                     if (parseResult is null)
                     {
-                        ReportDiagnostics(sourceContext, parseDiagnostics, resilienceEnabled, diagnosticProvider);
+                        ReportDiagnostics(sourceContext, parseDiagnostics, resilienceEnabled, diagnosticProvider, diagnosticPresentation);
                         usedFallbackSource = TryUseCachedSource(
                             sourceContext,
                             cacheKey,
                             parsedDocument.Input.FilePath,
                             resilienceEnabled,
                             options,
-                            frameworkProfile.Id);
+                            frameworkProfile.Id,
+                            diagnosticPresentation);
                         status = usedFallbackSource ? "fallback-parse" : "parse-failed";
                         return;
                     }
 
                     if (parseResult.Precompile == false)
                     {
-                        ReportDiagnostics(sourceContext, parseDiagnostics, resilienceEnabled, diagnosticProvider);
+                        ReportDiagnostics(sourceContext, parseDiagnostics, resilienceEnabled, diagnosticProvider, diagnosticPresentation);
                         status = "skipped-precompile";
                         return;
                     }
@@ -453,19 +472,20 @@ public static class XamlSourceGeneratorCompilerHost
                     if (TryCreateNonPartialClassDiagnostic(parseResult, compilation, out var nonPartialClassDiagnostic))
                     {
                         parseDiagnostics = parseDiagnostics.Add(nonPartialClassDiagnostic);
-                        ReportDiagnostics(sourceContext, parseDiagnostics, resilienceEnabled, diagnosticProvider);
+                        ReportDiagnostics(sourceContext, parseDiagnostics, resilienceEnabled, diagnosticProvider, diagnosticPresentation);
                         usedFallbackSource = TryUseCachedSource(
                             sourceContext,
                             cacheKey,
                             parseResult.FilePath,
                             resilienceEnabled,
                             options,
-                            frameworkProfile.Id);
+                            frameworkProfile.Id,
+                            diagnosticPresentation);
                         status = usedFallbackSource ? "fallback-nonpartial-class" : "skipped-nonpartial-class";
                         return;
                     }
 
-                    ReportDiagnostics(sourceContext, parseDiagnostics, resilienceEnabled, diagnosticProvider);
+                    ReportDiagnostics(sourceContext, parseDiagnostics, resilienceEnabled, diagnosticProvider, diagnosticPresentation);
 
                     status = "bind";
                     var bindStart = Stopwatch.GetTimestamp();
@@ -477,7 +497,7 @@ public static class XamlSourceGeneratorCompilerHost
                     semanticDiagnostics = ApplyDefaultDiagnosticPolicy(semanticDiagnostics, options);
                     semanticDiagnosticsCount = semanticDiagnostics.Length;
                     typeResolutionFallbackCount = semanticDiagnostics.Count(static diagnostic => diagnostic.Id == "AXSG0113");
-                    ReportDiagnostics(sourceContext, semanticDiagnostics, resilienceEnabled, diagnosticProvider);
+                    ReportDiagnostics(sourceContext, semanticDiagnostics, resilienceEnabled, diagnosticProvider, diagnosticPresentation);
                     if (viewModel is null)
                     {
                         usedFallbackSource = TryUseCachedSource(
@@ -486,7 +506,8 @@ public static class XamlSourceGeneratorCompilerHost
                             parseResult.FilePath,
                             resilienceEnabled,
                             options,
-                            frameworkProfile.Id);
+                            frameworkProfile.Id,
+                            diagnosticPresentation);
                         status = usedFallbackSource ? "fallback-bind" : "bind-failed";
                         return;
                     }
@@ -512,11 +533,11 @@ public static class XamlSourceGeneratorCompilerHost
                         {
                             duplicateHint = true;
                             status = "duplicate-hint";
-                            sourceContext.ReportDiagnostic(Diagnostic.Create(
+                            ReportPresentedDiagnostic(sourceContext, diagnosticPresentation,
                                 DiagnosticCatalog.DuplicateGeneratedHintName,
                                 Location.None,
                                 hintName,
-                                parseResult.FilePath));
+                                parseResult.FilePath);
                         }
                     }
                     catch (Exception ex)
@@ -527,15 +548,16 @@ public static class XamlSourceGeneratorCompilerHost
                             parseResult.FilePath,
                             resilienceEnabled,
                             options,
-                            frameworkProfile.Id);
+                            frameworkProfile.Id,
+                            diagnosticPresentation);
                         status = usedFallbackSource ? "fallback-emit" : "emit-failed";
                         if (!usedFallbackSource)
                         {
-                            sourceContext.ReportDiagnostic(Diagnostic.Create(
+                            ReportPresentedDiagnostic(sourceContext, diagnosticPresentation,
                                 DiagnosticCatalog.EmissionFailed,
                                 Location.None,
                                 parseResult.ClassFullName ?? parseResult.TargetPath,
-                                ex.Message));
+                                ex.Message);
                         }
                     }
                     finally
@@ -560,16 +582,62 @@ public static class XamlSourceGeneratorCompilerHost
                         status,
                         generatedSource,
                         usedFallbackSource,
-                        duplicateHint);
+                        duplicateHint,
+                        diagnosticPresentation);
                 }
             });
     }
+
+    private static IncrementalValuesProvider<T> SelectReadableInputs<T>(
+        IncrementalGeneratorInitializationContext context,
+        IncrementalValuesProvider<AdditionalInputRead<T>> reads,
+        IXamlFrameworkDiagnosticPresentation? diagnosticPresentation)
+        where T : class
+    {
+        var failures = reads.Where(static read => read.Failure is not null).Select(static (read, _) => read.Failure!);
+        context.RegisterSourceOutput(failures,
+            (sourceContext, failure) => ReportDiagnostics(sourceContext, ImmutableArray.Create(failure),
+                diagnosticPresentation: diagnosticPresentation));
+        return reads.Where(static read => read.Input is not null).Select(static (read, _) => read.Input!);
+    }
+
+    private static string? ReadAdditionalInput(AdditionalText file, string kind,
+        System.Threading.CancellationToken cancellationToken, out DiagnosticInfo? failure)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        string reason;
+        try
+        {
+            var text = file.GetText(cancellationToken)?.ToString();
+            cancellationToken.ThrowIfCancellationRequested();
+            if (text is not null)
+            {
+                failure = null;
+                return text;
+            }
+
+            reason = "The compiler host supplied no text for the file.";
+        }
+        catch (Exception error) when (error is not (OperationCanceledException or OutOfMemoryException or
+                   StackOverflowException or AccessViolationException))
+        {
+            reason = error.GetType().Name + ": " + error.Message;
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        failure = new DiagnosticInfo(DiagnosticCatalog.AdditionalInputReadFailed.Id,
+            "Could not read " + kind + " input. " + reason, file.Path, 1, 1, IsError: true);
+        return null;
+    }
+
+    private readonly record struct AdditionalInputRead<T>(T? Input, DiagnosticInfo? Failure) where T : class;
 
     private static void ReportDiagnostics(
         SourceProductionContext context,
         ImmutableArray<DiagnosticInfo> diagnostics,
         bool demoteErrorsToWarnings = false,
-        IXamlFrameworkDiagnosticProvider? diagnosticProvider = null)
+        IXamlFrameworkDiagnosticProvider? diagnosticProvider = null,
+        IXamlFrameworkDiagnosticPresentation? diagnosticPresentation = null)
     {
         foreach (var diagnostic in diagnostics)
         {
@@ -590,13 +658,23 @@ public static class XamlSourceGeneratorCompilerHost
 
             var location = CreateLocation(diagnostic.FilePath, diagnostic.Line, diagnostic.Column);
 
-            context.ReportDiagnostic(Diagnostic.Create(descriptor, location, diagnostic.Message));
+            ReportPresentedDiagnostic(context, diagnosticPresentation, descriptor, location, diagnostic.Message);
         }
     }
 
+    private static void ReportPresentedDiagnostic(
+        SourceProductionContext context,
+        IXamlFrameworkDiagnosticPresentation? diagnosticPresentation,
+        DiagnosticDescriptor descriptor,
+        Location location,
+        params object[] messageArgs) =>
+        context.ReportDiagnostic(Diagnostic.Create(
+            diagnosticPresentation?.MapDiagnosticDescriptor(descriptor) ?? descriptor, location, messageArgs));
+
     private static void ReportConfigurationIssues(
         SourceProductionContext context,
-        ImmutableArray<XamlSourceGenConfigurationIssue> issues)
+        ImmutableArray<XamlSourceGenConfigurationIssue> issues,
+        IXamlFrameworkDiagnosticPresentation? diagnosticPresentation)
     {
         if (issues.IsDefaultOrEmpty)
         {
@@ -621,8 +699,8 @@ public static class XamlSourceGeneratorCompilerHost
                 isEnabledByDefault: true);
 
             var sourceName = string.IsNullOrWhiteSpace(issue.SourceName) ? "Configuration" : issue.SourceName!;
-            var message = "[" + sourceName + "] " + issue.Message;
-            context.ReportDiagnostic(Diagnostic.Create(descriptor, Location.None, message));
+            var message = "[" + sourceName + "] " + (diagnosticPresentation?.MapConfigurationMessage(issue) ?? issue.Message);
+            ReportPresentedDiagnostic(context, diagnosticPresentation, descriptor, Location.None, message);
         }
     }
 
@@ -1017,7 +1095,8 @@ public static class XamlSourceGeneratorCompilerHost
 
     private static void ReportGlobalMetrics(
         SourceProductionContext context,
-        GlobalDiagnosticsResult result)
+        GlobalDiagnosticsResult result,
+        IXamlFrameworkDiagnosticPresentation? diagnosticPresentation)
     {
         if (!result.MetricsEnabled)
         {
@@ -1036,10 +1115,7 @@ public static class XamlSourceGeneratorCompilerHost
                 "Global XAML graph analysis elapsed={0}.",
                 FormatMilliseconds(result.Elapsed));
 
-        context.ReportDiagnostic(Diagnostic.Create(
-            DiagnosticCatalog.CompileMetricsSummary,
-            Location.None,
-            message));
+        ReportPresentedDiagnostic(context, diagnosticPresentation, DiagnosticCatalog.CompileMetricsSummary, Location.None, message);
     }
 
     private static void ReportFileMetrics(
@@ -1057,7 +1133,8 @@ public static class XamlSourceGeneratorCompilerHost
         string status,
         bool generatedSource,
         bool usedFallbackSource,
-        bool duplicateHint)
+        bool duplicateHint,
+        IXamlFrameworkDiagnosticPresentation? diagnosticPresentation)
     {
         if (!options.MetricsEnabled)
         {
@@ -1092,10 +1169,7 @@ public static class XamlSourceGeneratorCompilerHost
                 FormatMilliseconds(totalElapsed),
                 status);
 
-        context.ReportDiagnostic(Diagnostic.Create(
-            DiagnosticCatalog.CompileMetricsFile,
-            location,
-            message));
+        ReportPresentedDiagnostic(context, diagnosticPresentation, DiagnosticCatalog.CompileMetricsFile, location, message);
     }
 
     private static string FormatMilliseconds(TimeSpan elapsed)
@@ -1166,7 +1240,8 @@ public static class XamlSourceGeneratorCompilerHost
         string filePath,
         bool resilienceEnabled,
         GeneratorOptions options,
-        string frameworkProfileId)
+        string frameworkProfileId,
+        IXamlFrameworkDiagnosticPresentation? diagnosticPresentation)
     {
         if (!resilienceEnabled)
         {
@@ -1184,10 +1259,8 @@ public static class XamlSourceGeneratorCompilerHost
 
         var location = CreateLocation(filePath, 1, 1);
 
-        sourceContext.ReportDiagnostic(Diagnostic.Create(
-            DiagnosticCatalog.HotReloadFallbackUsed,
-            location,
-            "Hot reload fallback is using the last successfully generated XAML source for this file until current XAML errors are fixed."));
+        ReportPresentedDiagnostic(sourceContext, diagnosticPresentation, DiagnosticCatalog.HotReloadFallbackUsed, location,
+            "Hot reload fallback is using the last successfully generated XAML source for this file until current XAML errors are fixed.");
         return true;
     }
 

@@ -5,6 +5,7 @@
     <PackageId>XamlToCSharpGenerator.Core</PackageId>
     <Description>Core contracts and parser model for the Avalonia source generator compiler.</Description>
     <PackageTags>$(PackageTags);compiler;parser;semantics</PackageTags>
+    <XamlToCSharpGeneratorJsonVersion Condition="'$(XamlToCSharpGeneratorJsonVersion)' == ''">8.0.5</XamlToCSharpGeneratorJsonVersion>
   </PropertyGroup>
 
   <ItemGroup Condition="'$(ApiDocumentationBuild)' != 'true'">
@@ -19,6 +20,6 @@
 
   <ItemGroup>
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="$(MicrosoftCodeAnalysisVersion)" PrivateAssets="all" />
-    <PackageReference Include="System.Text.Json" Version="8.0.5" PrivateAssets="all" />
+    <PackageReference Include="System.Text.Json" Version="$(XamlToCSharpGeneratorJsonVersion)" PrivateAssets="all" />
   </ItemGroup>
 </Project>

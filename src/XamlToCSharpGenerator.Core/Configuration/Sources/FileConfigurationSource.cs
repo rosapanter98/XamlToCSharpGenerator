@@ -76,7 +76,9 @@ public sealed class FileConfigurationSource : IXamlSourceGenConfigurationSource
 
         try
         {
-            var content = File.ReadAllText(configPath);
+            using var stream = new FileStream(configPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var reader = new StreamReader(stream);
+            var content = reader.ReadToEnd();
             return ParseDocument(configPath, content);
         }
         catch (Exception ex)

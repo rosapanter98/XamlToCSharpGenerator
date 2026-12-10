@@ -50,32 +50,35 @@ public static class EventBindingPathSemantics
     {
         if (hasParameterToken)
         {
-            return
-            [
-                [ResolvedEventBindingMethodArgumentKind.Parameter],
-                [ResolvedEventBindingMethodArgumentKind.Sender, ResolvedEventBindingMethodArgumentKind.Parameter],
-                [ResolvedEventBindingMethodArgumentKind.Sender, ResolvedEventBindingMethodArgumentKind.EventArgs, ResolvedEventBindingMethodArgumentKind.Parameter]
-            ];
+            return ImmutableArray.Create(
+                ImmutableArray.Create(ResolvedEventBindingMethodArgumentKind.Parameter),
+                ImmutableArray.Create(
+                    ResolvedEventBindingMethodArgumentKind.Sender,
+                    ResolvedEventBindingMethodArgumentKind.Parameter),
+                ImmutableArray.Create(
+                    ResolvedEventBindingMethodArgumentKind.Sender,
+                    ResolvedEventBindingMethodArgumentKind.EventArgs,
+                    ResolvedEventBindingMethodArgumentKind.Parameter));
         }
 
         if (passEventArgs)
         {
-            return
-            [
-                [ResolvedEventBindingMethodArgumentKind.Sender, ResolvedEventBindingMethodArgumentKind.EventArgs],
-                [ResolvedEventBindingMethodArgumentKind.EventArgs],
-                [ResolvedEventBindingMethodArgumentKind.Sender],
-                ImmutableArray<ResolvedEventBindingMethodArgumentKind>.Empty
-            ];
+            return ImmutableArray.Create(
+                ImmutableArray.Create(
+                    ResolvedEventBindingMethodArgumentKind.Sender,
+                    ResolvedEventBindingMethodArgumentKind.EventArgs),
+                ImmutableArray.Create(ResolvedEventBindingMethodArgumentKind.EventArgs),
+                ImmutableArray.Create(ResolvedEventBindingMethodArgumentKind.Sender),
+                ImmutableArray<ResolvedEventBindingMethodArgumentKind>.Empty);
         }
 
-        return
-        [
+        return ImmutableArray.Create(
             ImmutableArray<ResolvedEventBindingMethodArgumentKind>.Empty,
-            [ResolvedEventBindingMethodArgumentKind.Sender],
-            [ResolvedEventBindingMethodArgumentKind.EventArgs],
-            [ResolvedEventBindingMethodArgumentKind.Sender, ResolvedEventBindingMethodArgumentKind.EventArgs]
-        ];
+            ImmutableArray.Create(ResolvedEventBindingMethodArgumentKind.Sender),
+            ImmutableArray.Create(ResolvedEventBindingMethodArgumentKind.EventArgs),
+            ImmutableArray.Create(
+                ResolvedEventBindingMethodArgumentKind.Sender,
+                ResolvedEventBindingMethodArgumentKind.EventArgs));
     }
 
     public static bool IsSimplePath(string path)

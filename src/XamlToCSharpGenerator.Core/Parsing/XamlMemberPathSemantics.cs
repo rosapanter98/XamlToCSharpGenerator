@@ -21,7 +21,7 @@ public static class XamlMemberPathSemantics
 
         if (trimmed == ".")
         {
-            return [trimmed];
+            return ImmutableArray.Create(trimmed);
         }
 
         var segments = ImmutableArray.CreateBuilder<string>();

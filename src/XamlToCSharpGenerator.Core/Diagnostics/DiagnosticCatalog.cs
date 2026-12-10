@@ -397,6 +397,15 @@ public static class DiagnosticCatalog
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true);
 
+    /// <summary>Reports an additional input the compiler host could not read.</summary>
+    public static readonly DiagnosticDescriptor AdditionalInputReadFailed = new(
+        id: "AXSG0201",
+        title: "Could not read a XAML compiler input",
+        messageFormat: "{0}",
+        category: "AXSG.Input",
+        defaultSeverity: DiagnosticSeverity.Error,
+        isEnabledByDefault: true);
+
     public static readonly DiagnosticDescriptor InternalError = new(
         id: "AXSG9000",
         title: "Internal generator error",
@@ -455,6 +464,7 @@ public static class DiagnosticCatalog
         CompileMetricsSummary,
         CompileMetricsFile,
         EmissionFailed,
+        AdditionalInputReadFailed,
         InternalError);
 
     /// <summary>Gets the Core descriptor for an exact diagnostic ID, or null when the ID is unknown.</summary>
