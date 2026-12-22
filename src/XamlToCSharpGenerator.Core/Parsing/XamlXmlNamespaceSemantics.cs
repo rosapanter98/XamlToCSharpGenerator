@@ -40,17 +40,17 @@ public static class XamlXmlNamespaceSemantics
             return false;
         }
 
-        foreach (var rawSegment in namespacePayload.Split(new[] { ';' }, StringSplitOptions.RemoveEmptyEntries))
+        var segments = namespacePayload.Split(';');
+        if (segments.Length > 0)
         {
-            var segment = rawSegment.Trim();
+            clrNamespace = segments[0].Trim();
+        }
+
+        for (var i = 1; i < segments.Length; i++)
+        {
+            var segment = segments[i].Trim();
             if (segment.Length == 0)
             {
-                continue;
-            }
-
-            if (clrNamespace.Length == 0)
-            {
-                clrNamespace = segment;
                 continue;
             }
 
@@ -64,7 +64,7 @@ public static class XamlXmlNamespaceSemantics
             }
         }
 
-        return clrNamespace.Length > 0;
+        return clrNamespace.Length > 0 || assemblySimpleName is not null;
     }
 
     public static bool TryBuildClrNamespaceMetadataName(
